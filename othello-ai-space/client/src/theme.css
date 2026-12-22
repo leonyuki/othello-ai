@@ -1,0 +1,191 @@
+/* Web-font slot: uncomment the line below and put your font there. A web-font
+   @import must come before the Tailwind import — an @import placed after any
+   other rule is a build error, and it is reported against a line number in the
+   expanded Tailwind output, far past the end of this file, so the message
+   cannot point you at the mistake. */
+/* @import url('https://fonts.googleapis.com/css2?family=Your+Font:wght@400..700&display=swap'); */
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+}
+
+:root {
+  color-scheme: light dark;
+  --bg: #f3f4f1;
+  --surface: #ffffff;
+  --text: #1f2420;
+  --dim: #68706a;
+  --border: #dde1da;
+  /* UI accent is the board green; walnut brown stays on the frame only. */
+  --accent: #22684a;
+  --on-accent: #ffffff;
+  --radius: 12px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121412;
+    --surface: #1e211e;
+    --text: #eceee9;
+    --dim: #a3aba2;
+    --border: #333833;
+    --accent: #5db98a;
+    --on-accent: #0d2417;
+  }
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+    /* No double-tap-zoom delay or grey flash on iPhone taps. */
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* Range sliders (review move jump) get a full 44px touch strip. */
+  input[type="range"] {
+    min-height: 2.75rem;
+  }
+  button:focus-visible, [role="button"]:focus-visible, select:focus-visible,
+  summary:focus-visible, input:focus-visible {
+    outline: 3px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+/*
+ * The board as one object: a walnut frame (hue split from the play surface),
+ * a muted felt-green field, and stones with thickness. Dimensions that must
+ * scale with the board use cqw against the board wrapper's inline size.
+ */
+.othello-frame {
+  background:
+    radial-gradient(130% 90% at 50% 0%, rgba(255, 226, 190, 0.1), transparent 55%),
+    linear-gradient(145deg, #6b4c36 0%, #4e3423 55%, #5a3f2b 100%);
+  border: 1px solid rgba(70, 45, 25, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 235, 200, 0.28),
+    inset 0 -2px 5px rgba(0, 0, 0, 0.35),
+    0 6px 18px rgba(60, 48, 36, 0.2),
+    0 2px 5px rgba(60, 48, 36, 0.14);
+}
+.othello-label {
+  color: rgba(255, 240, 214, 0.85);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+/* Play surface: the dark line colour shows through the uniform grid gap. */
+.othello-playfield {
+  background: #173d2b;
+  box-shadow:
+    0 0 0 1px rgba(255, 228, 190, 0.16),
+    0 1px 0 rgba(255, 228, 190, 0.12);
+}
+.othello-playfield-overlay {
+  border: 1px solid rgba(0, 0, 0, 0.38);
+  box-shadow:
+    inset 0 2px 7px rgba(0, 0, 0, 0.38),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+}
+.othello-cell {
+  background: radial-gradient(120% 120% at 35% 30%, #2f7050 0%, #296547 60%, #24593f 100%);
+}
+.othello-cell:focus-visible {
+  /* Cream ring: the walnut accent would vanish against the felt green. */
+  outline: 3px solid #ffdf9e;
+  outline-offset: -3px;
+}
+
+/* Stones: same material in the score pills, choices, and on the board. */
+.stone-black {
+  background: radial-gradient(circle at 32% 28%, #6a6a6a 0%, #2b2b2b 38%, #0d0d0d 72%);
+  box-shadow:
+    inset 0 -2px 4px rgba(0, 0, 0, 0.55),
+    inset 0 1px 2px rgba(255, 255, 255, 0.18),
+    0 1px 2px rgba(0, 0, 0, 0.32),
+    0 3px 6px rgba(0, 0, 0, 0.2);
+}
+.stone-white {
+  background: radial-gradient(circle at 32% 28%, #ffffff 0%, #f2f0ea 45%, #d8d5cc 80%);
+  border: 1px solid rgba(90, 85, 70, 0.35);
+  box-shadow:
+    inset 0 -2px 4px rgba(120, 115, 95, 0.35),
+    inset 0 1px 2px rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(0, 0, 0, 0.28),
+    0 3px 6px rgba(0, 0, 0, 0.18);
+}
+/* On the board the contact shadow scales with the board size. */
+.othello-playfield .stone-black {
+  box-shadow:
+    inset 0 -0.7cqw 1.2cqw rgba(0, 0, 0, 0.55),
+    inset 0 0.45cqw 0.7cqw rgba(255, 255, 255, 0.16),
+    0 0.45cqw 0.7cqw rgba(0, 0, 0, 0.32),
+    0 1.1cqw 2cqw rgba(0, 0, 0, 0.2);
+}
+.othello-playfield .stone-white {
+  box-shadow:
+    inset 0 -0.7cqw 1.2cqw rgba(120, 115, 95, 0.35),
+    inset 0 0.45cqw 0.7cqw rgba(255, 255, 255, 0.9),
+    0 0.45cqw 0.7cqw rgba(0, 0, 0, 0.28),
+    0 1.1cqw 2cqw rgba(0, 0, 0, 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  .othello-frame {
+    background:
+      radial-gradient(130% 90% at 50% 0%, rgba(255, 226, 190, 0.08), transparent 55%),
+      linear-gradient(145deg, #5d4030 0%, #3c281b 55%, #4c3423 100%);
+    border-color: rgba(255, 214, 170, 0.22);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 235, 200, 0.2),
+      inset 0 -2px 5px rgba(0, 0, 0, 0.5),
+      0 0 0 1px rgba(0, 0, 0, 0.45),
+      0 14px 30px rgba(0, 0, 0, 0.55);
+  }
+  .othello-playfield {
+    background: #122e20;
+  }
+  .othello-cell {
+    background: radial-gradient(120% 120% at 35% 30%, #2a6549 0%, #24583f 60%, #1f4e37 100%);
+  }
+}
+
+@keyframes stone-in {
+  0% { transform: scale(0.2); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.stone-in { animation: stone-in 0.28s ease-out; }
+/* Flipped stones keep a faint warm highlight for ~0.6s so the flip is easy to trace. */
+@keyframes flip-highlight {
+  0% { box-shadow: 0 0 0 3px rgba(255, 244, 200, 0.55), 0 2px 4px rgba(0, 0, 0, 0.35); }
+  100% { box-shadow: 0 0 0 3px rgba(255, 244, 200, 0), 0 2px 4px rgba(0, 0, 0, 0.35); }
+}
+.stone-flipped { animation: stone-in 0.28s ease-out, flip-highlight 0.6s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .stone-in, .stone-flipped { animation: none; }
+}
