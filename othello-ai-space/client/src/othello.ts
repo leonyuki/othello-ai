@@ -1232,6 +1232,7 @@ export function levelDisplayName(level: number): string {
 function pvFromBits(
   Plo: number, Phi: number, Olo: number, Ohi: number,
   color: Color, firstMove: number, maxLen = 9, extend = false,
+  extendUntil = 5, extendDeadline = Infinity, exactExtend = false,
 ): number[] {
   const pv: number[] = [];
   let pLo = Plo, pHi = Phi, oLo = Olo, oHi = Ohi;
@@ -1254,20 +1255,29 @@ function pvFromBits(
       const { a, b } = hashPosition(pLo, pHi, oLo, oHi, side);
       const base = (a & TT_MASK) * 2;
       move = -1;
+      // Prefer the deeper / exact slot when both match.
+      let bestDepth = -1;
       for (let e = base; e < base + 2; e++) {
-        if (ttDepth[e]! >= 0 && ttKey[e] === b) { move = ttMove[e]!; break; }
+        if (ttDepth[e]! >= 0 && ttKey[e] === b) {
+          const d = ttDepth[e]! + (ttExact[e] === 1 ? 1000 : 0);
+          if (d > bestDepth) { bestDepth = d; move = ttMove[e]!; }
+        }
       }
       if (move < 0 || ((movesLo & BIT_LO[move]!) | (movesHi & BIT_HI[move]!)) === 0) {
         // TT entry was overwritten during the deep search: extend the line
         // with a quick shallow search so the displayed PV stays useful.
-        if (!extend || pv.length >= 5) break;
+        if (!extend || pv.length >= extendUntil) break;
+        if (performance.now() >= extendDeadline) break;
         const empties = 64 - popcountPair(pLo, pHi) - popcountPair(oLo, oHi);
+        // In an exact analysis the extension must also solve exactly, or
+        // the line would not match the exact score it is shown with.
+        const exactSearch = exactExtend || empties <= 16;
         try {
           const res = searchRoot(
             pLo, pHi, oLo, oHi, side,
-            empties <= 16 ? empties : 5,
-            empties <= 16,
-            performance.now() + 80,
+            exactSearch ? empties : 5,
+            exactSearch,
+            Math.min(performance.now() + 80, extendDeadline),
             empties,
             { nodeLimit: 400_000 },
           );
@@ -1275,6 +1285,8 @@ function pvFromBits(
         } catch {
           break;
         }
+        // Never trust an unchecked root result (deadline/node caps).
+        if (move < 0 || ((movesLo & BIT_LO[move]!) | (movesHi & BIT_HI[move]!)) === 0) break;
       }
     }
     pv.push(move);
@@ -1856,6 +1868,15 @@ export interface CandidateScore {
   /** Score from the mover's perspective, ~100 units = 1 disc. */
   score: number;
   scoreDiscs: number;
+  /**
+   * Best-response line starting with this move (squares, -1 = pass), up to
+   * 6 plies for the top 3 candidates; other candidates carry just [move].
+   * Extracted from the same search's transposition table, so it is the
+   * continuation the displayed score was computed from (exact when the
+   * analysis is exact, an estimate otherwise; may be shorter than 6 plies
+   * near the end of the game or if the table entry was overwritten).
+   */
+  pv: number[];
 }
 
 export interface PositionAnalysis {
@@ -1895,16 +1916,34 @@ function* analyzeGen(
   genMoves(Plo, Phi, Olo, Ohi);
   if ((gmLo | gmHi) === 0) throw new Error("analyzePosition: no legal moves");
 
-  const toAnalysis = (res: RootResult, exact: boolean, depth: number): PositionAnalysis => ({
-    bestMove: res.move,
-    score: res.score,
-    scoreDiscs: scoreToDiscs(res.score, exact),
-    exact,
-    depth,
-    nodes: res.nodes,
-    candidates: res.scored.map((s) => ({ move: s.move, score: s.score, scoreDiscs: scoreToDiscs(s.score, exact) })),
-    pv: pvFromBits(Plo, Phi, Olo, Ohi, color, res.move, 9, opts.pvExtend !== false),
-  });
+  const toAnalysis = (res: RootResult, exact: boolean, depth: number): PositionAnalysis => {
+    const extend = opts.pvExtend !== false;
+    // All PV extension searches (only on TT misses, incl. the best line)
+    // share one 150ms budget on top of the main search.
+    const extendDeadline = performance.now() + 150;
+    const pv = pvFromBits(Plo, Phi, Olo, Ohi, color, res.move, 9, extend, 6, extendDeadline, exact);
+    const candidates = res.scored.map((s, i) => ({
+      move: s.move,
+      score: s.score,
+      scoreDiscs: scoreToDiscs(s.score, exact),
+      pv:
+        s.move === res.move
+          ? pv.slice(0, 6)
+          : i < 3
+            ? pvFromBits(Plo, Phi, Olo, Ohi, color, s.move, 6, extend, 6, extendDeadline, exact)
+            : [s.move],
+    }));
+    return {
+      bestMove: res.move,
+      score: res.score,
+      scoreDiscs: scoreToDiscs(res.score, exact),
+      exact,
+      depth,
+      nodes: res.nodes,
+      candidates,
+      pv,
+    };
+  };
 
   if (empties <= exactEmpties) {
     try {
@@ -1978,8 +2017,9 @@ export function analyzeFixedDepth(
     exact,
     depth: exact ? empties : depth,
     nodes: res.nodes,
-    candidates: res.scored.map((s) => ({
+    candidates: res.scored.map((s, i) => ({
       move: s.move, score: s.score, scoreDiscs: scoreToDiscs(s.score, exact),
+      pv: i < 3 ? pvFromBits(Plo, Phi, Olo, Ohi, color, s.move, 6, false) : [s.move],
     })),
     pv: pvFromBits(Plo, Phi, Olo, Ohi, color, res.move, 9, false),
   };

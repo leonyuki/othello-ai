@@ -23,7 +23,7 @@ import { ANALYSIS_VERSION, type MoveAnalysis } from "./analysis";
 import type { ReviewGame } from "./review";
 
 type HistoryGame = ApiResponse<typeof api, "getHistory">["games"][number];
-type SourceFilter = "all" | "quest" | "ai" | "import";
+type SourceFilter = "all" | "quest" | "ai" | "import" | "pvp";
 type ModeFilter = "all" | "5min" | "1min" | "xot";
 type Outcome = "win" | "lose" | "draw" | "unfinished";
 
@@ -70,7 +70,11 @@ function parseQuestMemo(memo: string | null): QuestMemo | null {
   };
 }
 
+const PVP_MEMO_RE = /^人対人（同じ端末） 黒: (.*) \/ 白: (.*)$/;
+
 interface GameView {
+  /** Human-vs-human names from the memo (source='pvp'). */
+  pvpNames: { black: string; white: string } | null;
   game: HistoryGame;
   isQuest: boolean;
   mode: "5min" | "1min" | "xot" | null;
@@ -88,6 +92,12 @@ interface GameView {
 function toView(game: HistoryGame): GameView {
   const memo = parseQuestMemo(game.memo);
   const isQuest = game.source === "quest" || memo != null;
+  const pvpMatch = game.source === "pvp" ? PVP_MEMO_RE.exec(game.memo ?? "") : null;
+  const pvpNames = pvpMatch
+    ? { black: pvpMatch[1]!, white: pvpMatch[2]! }
+    : game.source === "pvp"
+      ? { black: "黒", white: game.opponentName ?? "白" }
+      : null;
   const mode = game.mode ?? memo?.mode ?? null;
 
   let dateMs = new Date(game.createdAt).getTime();
@@ -133,13 +143,21 @@ function toView(game: HistoryGame): GameView {
     endLabel = outcome === "win" ? `相手${reason}` : reason;
   } else if (game.finished) {
     outcome = game.result;
-    if (game.resigned) endLabel = "投了";
+    if (game.resigned) {
+      endLabel =
+        game.source === "pvp"
+          ? outcome === "win"
+            ? "白投了"
+            : "黒投了"
+          : "投了";
+    }
   } else {
     outcome = "unfinished";
   }
 
   return {
     game,
+    pvpNames,
     isQuest,
     mode,
     dateMs,
@@ -243,6 +261,7 @@ export function HistoryPanel({
       quest: views.filter((v) => v.isQuest).length,
       ai: views.filter((v) => v.game.source === "ai").length,
       import: views.filter((v) => v.game.source === "import" && !v.isQuest).length,
+      pvp: views.filter((v) => v.game.source === "pvp").length,
     }),
     [views],
   );
@@ -253,8 +272,14 @@ export function HistoryPanel({
       if (sourceFilter === "quest" && !v.isQuest) return false;
       if (sourceFilter === "ai" && v.game.source !== "ai") return false;
       if (sourceFilter === "import" && !(v.game.source === "import" && !v.isQuest)) return false;
+      if (sourceFilter === "pvp" && v.game.source !== "pvp") return false;
       if (modeFilter !== "all" && v.mode !== modeFilter) return false;
-      if (q && !(v.game.opponentName ?? "").toLowerCase().includes(q)) return false;
+      if (
+        q &&
+        !(v.game.opponentName ?? "").toLowerCase().includes(q) &&
+        !(v.game.memo ?? "").toLowerCase().includes(q)
+      )
+        return false;
       return true;
     });
   }, [views, sourceFilter, modeFilter, search]);
@@ -425,8 +450,10 @@ export function HistoryPanel({
       commentaryContext: commentaryContext(view),
       resultLabel: view.isQuest
         ? `オセロクエスト${view.mode ? MODE_LABEL[view.mode] : ""} ${view.dateLabel} vs ${g.opponentName ?? "相手"} ${badge}${view.endLabel ? `（${view.endLabel}）` : ""} 黒${g.blackCount}-白${g.whiteCount}`
-        : g.source === "import"
-          ? `インポート${g.opponentName ? ` vs ${g.opponentName}` : ""} 黒${g.blackCount}-白${g.whiteCount}${g.finished ? "" : "（途中棋譜）"}`
+        : g.source === "pvp"
+          ? `人対人 黒: ${view.pvpNames?.black ?? "黒"} / 白: ${view.pvpNames?.white ?? "白"} ${badge}${view.endLabel ? `（${view.endLabel}）` : ""} 黒${g.blackCount}-白${g.whiteCount}`
+          : g.source === "import"
+            ? `インポート${g.opponentName ? ` vs ${g.opponentName}` : ""} 黒${g.blackCount}-白${g.whiteCount}${g.finished ? "" : "（途中棋譜）"}`
           : `${g.result === "win" ? "あなたの勝ち" : g.result === "lose" ? "AIの勝ち" : "引き分け"} 黒${g.blackCount}-白${g.whiteCount}${g.resigned ? "（投了）" : ""}`,
     });
   }
@@ -436,6 +463,7 @@ export function HistoryPanel({
     { key: "quest", label: `オセロクエスト（${counts.quest}）` },
     { key: "ai", label: `AI対戦（${counts.ai}）` },
     { key: "import", label: `インポート（${counts.import}）` },
+    { key: "pvp", label: `人対人（${counts.pvp}）` },
   ];
   const modeChips: Array<{ key: ModeFilter; label: string }> = [
     { key: "all", label: "全モード" },
@@ -625,7 +653,18 @@ export function HistoryPanel({
                 <ul className="mt-1 divide-y divide-[var(--border)]">
                   {filtered.slice(0, visibleCount).map((view) => {
                     const g = view.game;
-                    const badge = OUTCOME_BADGE[view.outcome];
+                    const badge =
+                      g.source === "pvp" && view.outcome !== "unfinished"
+                        ? {
+                            text:
+                              view.outcome === "win"
+                                ? "黒勝ち"
+                                : view.outcome === "lose"
+                                  ? "白勝ち"
+                                  : "引き分け",
+                            className: OUTCOME_BADGE[view.outcome].className,
+                          }
+                        : OUTCOME_BADGE[view.outcome];
                     const commentary = commentaryOf(view);
                     const commentaryIsEstimate =
                       (generated[g.id]?.source ?? g.commentarySource) !== "analysis";
@@ -634,7 +673,7 @@ export function HistoryPanel({
                         <button
                           type="button"
                           onClick={() => openReview(view)}
-                          aria-label={`${view.dateLabel} ${g.opponentName ?? (g.source === "ai" ? levelDisplayName(g.level) : "対局")} ${badge.text}${commentary ? ` 講評: ${commentary}` : ""} 感想戦を開く`}
+                          aria-label={`${view.dateLabel} ${g.source === "pvp" ? `人対人 黒${view.pvpNames?.black ?? ""} 白${view.pvpNames?.white ?? ""}` : (g.opponentName ?? (g.source === "ai" ? levelDisplayName(g.level) : "対局"))} ${badge.text}${commentary ? ` 講評: ${commentary}` : ""} 感想戦を開く`}
                           className="block w-full rounded-xl px-2 py-2.5 text-left active:bg-[var(--bg)]"
                         >
                           <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
@@ -646,6 +685,15 @@ export function HistoryPanel({
                               <span className="rounded-md bg-violet-100 px-1.5 py-0.5 text-xs font-bold text-violet-800 dark:bg-violet-900/50 dark:text-violet-300">
                                 クエスト{view.mode ? ` ${MODE_LABEL[view.mode]}` : ""}
                               </span>
+                            ) : g.source === "pvp" ? (
+                              <>
+                                <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-xs font-bold text-amber-900 dark:bg-amber-900/50 dark:text-amber-300">
+                                  人対人
+                                </span>
+                                <span className="font-medium">
+                                  黒: {view.pvpNames?.black ?? "黒"} / 白: {view.pvpNames?.white ?? "白"}
+                                </span>
+                              </>
                             ) : g.source === "import" ? (
                               <span className="rounded-md bg-sky-100 px-1.5 py-0.5 text-xs font-bold text-sky-800 dark:bg-sky-900/50 dark:text-sky-300">
                                 インポート
@@ -653,7 +701,7 @@ export function HistoryPanel({
                             ) : (
                               <span className="font-medium">{g.level === 5 ? "あなたと同じレベル" : `AI Lv${g.level}`}</span>
                             )}
-                            {g.opponentName && (
+                            {g.opponentName && g.source !== "pvp" && (
                               <span className="font-medium">
                                 vs {g.opponentName}
                                 {view.opponentRating != null && (
@@ -692,7 +740,7 @@ export function HistoryPanel({
                             )}
                           </span>
                         </button>
-                        {g.memo && (
+                        {g.memo && g.source !== "pvp" && (
                           <p className="px-1 text-[11px] leading-snug text-[var(--dim)]">{g.memo}</p>
                         )}
                         <details className="px-1">

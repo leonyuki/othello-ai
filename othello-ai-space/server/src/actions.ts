@@ -5,7 +5,7 @@ import * as schema from "./schema";
 const gameShape = z.object({
   id: z.number(),
   level: z.number(),
-  source: z.enum(["ai", "import", "quest"]),
+  source: z.enum(["ai", "import", "quest", "pvp"]),
   opponentName: z.string().nullable(),
   memo: z.string().nullable(),
   finished: z.boolean(),
@@ -35,6 +35,69 @@ const levelStatsShape = z.object({
   losses: z.number(),
   draws: z.number(),
 });
+
+/**
+ * Minimal Othello replay used to validate a human-vs-human kifu before it
+ * enters the history: every move must be legal for the side to move, a
+ * "pass" entry is accepted only when that side truly has no legal move,
+ * and a game recorded without resignation must be terminal. Returns the
+ * final stone counts, or null when the kifu is not a legal game record.
+ */
+function replayKifuCounts(kifu: string): { black: number; white: number; terminal: boolean } | null {
+  const board = new Int8Array(64); // 0 empty, 1 black, 2 white
+  board[27] = 2; board[28] = 1; board[35] = 1; board[36] = 2;
+  const dirs = [-9, -8, -7, -1, 1, 7, 8, 9];
+  const flipsFor = (sq: number, color: number): number[] => {
+    if (board[sq] !== 0) return [];
+    const opp = color === 1 ? 2 : 1;
+    const flips: number[] = [];
+    for (const d of dirs) {
+      const line: number[] = [];
+      let cur = sq + d;
+      while (cur >= 0 && cur < 64) {
+        // Stop at the board edge: a step must change row by at most 1.
+        if (Math.abs((cur % 8) - ((cur - d) % 8)) > 1) break;
+        if (board[cur] === opp) line.push(cur);
+        else if (board[cur] === color) {
+          if (line.length > 0) flips.push(...line);
+          break;
+        } else break;
+        cur += d;
+      }
+    }
+    return flips;
+  };
+  const hasLegal = (color: number) => {
+    for (let sq = 0; sq < 64; sq++) if (flipsFor(sq, color).length > 0) return true;
+    return false;
+  };
+  const entries = kifu.split(" ").filter(Boolean);
+  let turn = 1; // black moves first
+  for (const entry of entries) {
+    if (entry === "pass") {
+      // A pass is legal only when the mover is stuck but the opponent is not.
+      if (hasLegal(turn) || !hasLegal(turn === 1 ? 2 : 1)) return null;
+      turn = turn === 1 ? 2 : 1;
+      continue;
+    }
+    const file = "abcdefgh".indexOf(entry[0] ?? "");
+    const rank = Number(entry[1]);
+    if (entry.length !== 2 || file < 0 || !(rank >= 1 && rank <= 8)) return null;
+    const sq = (rank - 1) * 8 + file;
+    const flips = flipsFor(sq, turn);
+    if (flips.length === 0) return null;
+    board[sq] = turn;
+    for (const f of flips) board[f] = turn;
+    turn = turn === 1 ? 2 : 1;
+  }
+  let black = 0;
+  let white = 0;
+  for (const v of board) {
+    if (v === 1) black++;
+    else if (v === 2) white++;
+  }
+  return { black, white, terminal: !hasLegal(1) && !hasLegal(2) };
+}
 
 export const Actions = {
   recordGame: defineAction({
@@ -78,6 +141,7 @@ export const Actions = {
       totalGames: z.number(),
       importGames: z.number(),
       questGames: z.number(),
+      pvpGames: z.number(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -147,6 +211,7 @@ export const Actions = {
         totalGames: all.length,
         importGames: all.filter((g) => g.source === "import").length,
         questGames: all.filter((g) => g.source === "quest").length,
+        pvpGames: all.filter((g) => g.source === "pvp").length,
       };
     },
   }),
@@ -203,6 +268,82 @@ export const Actions = {
       if (!inserted) throw new Error("importGame: insert returned no rows");
       ctx.invalidateQueries();
       return { ok: true, duplicate: false, id: inserted.id };
+    },
+  }),
+
+  recordPvpGame: defineAction({
+    description: "Records a finished human-vs-human game played on the same device, after server-side kifu validation; duplicate submissions return the existing row.",
+    request: z.object({
+      // Client-generated idempotency key (one per game), stored as external_id.
+      clientId: z.string().trim().min(8).max(64),
+      blackName: z.string().trim().max(20),
+      whiteName: z.string().trim().max(20),
+      kifu: z.string().max(512),
+      resignedBy: z.enum(["black", "white"]).nullable(),
+    }),
+    response: z.object({ id: z.number(), duplicate: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const externalId = `pvp-${args.clientId}`;
+      const existing = await db
+        .select({ id: schema.games.id })
+        .from(schema.games)
+        .where(eq(schema.games.externalId, externalId))
+        .limit(1);
+      if (existing[0]) return { id: existing[0].id, duplicate: true };
+
+      const replay = replayKifuCounts(args.kifu);
+      if (!replay) throw new Error("棋譜が不正なため保存できませんでした");
+      if (!args.resignedBy && !replay.terminal) {
+        throw new Error("終局していない対局は保存できません");
+      }
+      if (args.resignedBy && replay.terminal) {
+        throw new Error("終局済みの対局に投了は記録できません");
+      }
+      const blackName = args.blackName || "黒";
+      const whiteName = args.whiteName || "白";
+      // Stored from Black's perspective (player_color='black'); the history
+      // list labels pvp rows 黒勝ち/白勝ち so the badge stays unambiguous.
+      const result = args.resignedBy
+        ? args.resignedBy === "black"
+          ? "lose"
+          : "win"
+        : replay.black > replay.white
+          ? "win"
+          : replay.black < replay.white
+            ? "lose"
+            : "draw";
+      const [inserted] = await db
+        .insert(schema.games)
+        .values({
+          level: 0,
+          source: "pvp",
+          opponentName: whiteName,
+          memo: `人対人（同じ端末） 黒: ${blackName} / 白: ${whiteName}`,
+          finished: 1,
+          externalId,
+          playerColor: "black",
+          result,
+          blackCount: replay.black,
+          whiteCount: replay.white,
+          kifu: args.kifu,
+          resigned: args.resignedBy ? 1 : 0,
+        })
+        // Atomic dedupe on the unique external_id index: a concurrent
+        // duplicate submission inserts nothing and returns the first row.
+        .onConflictDoNothing()
+        .returning();
+      if (!inserted) {
+        const winner = await db
+          .select({ id: schema.games.id })
+          .from(schema.games)
+          .where(eq(schema.games.externalId, externalId))
+          .limit(1);
+        if (winner[0]) return { id: winner[0].id, duplicate: true };
+        throw new Error("recordPvpGame: insert returned no rows");
+      }
+      ctx.invalidateQueries();
+      return { id: inserted.id, duplicate: false };
     },
   }),
 

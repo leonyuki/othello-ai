@@ -1,12 +1,15 @@
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 
 // One game in the history: against the AI (recorded when it ends), an
-// imported kifu (source='import', level=0, possibly unfinished), or an
-// Othello Quest game synced from the public game list (source='quest').
+// imported kifu (source='import', level=0, possibly unfinished), an
+// Othello Quest game synced from the public game list (source='quest'),
+// or a human-vs-human game on the same device (source='pvp', level=0,
+// player_color='black' so result is from Black's perspective; both names
+// are in the memo, White's name also in opponent_name).
 export const games = sqliteTable("games", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   level: integer("level").notNull(), // 1..4 AI levels, 5 = same-level AI, 0 for imports/quest
-  source: text("source", { enum: ["ai", "import", "quest"] }).notNull().default("ai"),
+  source: text("source", { enum: ["ai", "import", "quest", "pvp"] }).notNull().default("ai"),
   opponentName: text("opponent_name"),
   memo: text("memo"),
   finished: integer("finished").notNull().default(1), // 0 = 途中棋譜 (import)

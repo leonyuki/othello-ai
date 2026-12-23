@@ -27,6 +27,7 @@ import { Review, type ReviewGame } from "./review";
 import { Training } from "./training";
 import type { Drill, RetryGameRequest } from "./training-core";
 import { HistoryPanel } from "./history-panel";
+import { PvpGame } from "./pvp";
 
 type Level = AiLevel;
 type Phase = "setup" | "playing" | "finished";
@@ -130,6 +131,23 @@ export function App() {
   // True when the game started from a generated position with no kifu
   // prefix: review/joseki/kifu-from-start do not apply to such a game.
   const [customStart, setCustomStart] = useState(false);
+  // Opponent choice on the setup screen: AI, or human-vs-human on this
+  // device (pass & play). The pvp game keeps its own state in PvpGame and
+  // stays mounted (hidden) across tab switches so it is never lost.
+  const [opponentMode, setOpponentMode] = useState<"ai" | "pvp">("ai");
+  const [pvpBlackName, setPvpBlackName] = useState<string>(() => {
+    try { return localStorage.getItem("othello-pvp-black") ?? ""; } catch { return ""; }
+  });
+  const [pvpWhiteName, setPvpWhiteName] = useState<string>(() => {
+    try { return localStorage.getItem("othello-pvp-white") ?? ""; } catch { return ""; }
+  });
+  const [pvpGame, setPvpGame] = useState<{ black: string; white: string; key: number } | null>(null);
+  // Candidate PV preview: replay a top-3 candidate's best-response line on
+  // the board before committing to the move.
+  const [pvPreview, setPvPreview] = useState<{
+    move: number; pv: number[]; rank: number; step: number; playing: boolean;
+  } | null>(null);
+  const boardWrapRef = useRef<HTMLDivElement>(null);
   const [lastMover, setLastMover] = useState<Color | null>(null);
   const pendingFeedbackRef = useRef<{ board: number[]; sq: number; historyBefore: number[] } | null>(null);
 
@@ -142,6 +160,21 @@ export function App() {
       // storage unavailable; toggle still works for this session
     }
   }, [showThinking]);
+
+  useEffect(() => {
+    setPvPreview(null);
+  }, [board, turn, phase, showThinking, view, trainingOpen, reviewGame, pvpGame]);
+  useEffect(() => {
+    if (!pvPreview?.playing) return;
+    const t = setInterval(() => {
+      setPvPreview((prev) => {
+        if (!prev) return prev;
+        if (prev.step >= prev.pv.length) return { ...prev, playing: false };
+        return { ...prev, step: prev.step + 1, playing: prev.step + 1 < prev.pv.length };
+      });
+    }, 900);
+    return () => clearInterval(t);
+  }, [pvPreview?.playing]);
 
   const gameTokenRef = useRef(0);
   const recordedRef = useRef(false);
@@ -195,6 +228,7 @@ export function App() {
   }
 
   function startGame(color: Color, lv: Level) {
+    setPvpGame(null);
     gameTokenRef.current++;
     recordedRef.current = false;
     setRecordedGameId(null);
@@ -253,6 +287,7 @@ export function App() {
 
   /** Restart a real game from a drill/review position (リトライ対局). */
   function startRetryGame(req: RetryGameRequest) {
+    setPvpGame(null);
     gameTokenRef.current++;
     // Without a kifu prefix the game cannot be replayed from the initial
     // position, so it is not recorded in history (review would break).
@@ -623,6 +658,39 @@ export function App() {
       });
     }
   }
+  // Board state while previewing a candidate's PV (null = live position).
+  const previewState = useMemo(() => {
+    if (!pvPreview) return null;
+    let b = board;
+    let side: Color = playerColor;
+    let last: number | null = lastMove;
+    let flips: number[] = [];
+    for (let i = 0; i < pvPreview.step && i < pvPreview.pv.length; i++) {
+      const e = pvPreview.pv[i]!;
+      if (e >= 0) {
+        const res = applyMove(Int8Array.from(b), e, side);
+        b = Array.from(res.board);
+        flips = res.flipped;
+        last = e;
+      } else {
+        flips = [];
+      }
+      side = opponent(side);
+    }
+    return { board: b, lastMove: last, flipped: flips };
+  }, [pvPreview, board, lastMove, playerColor]);
+
+  function openPvPreview(move: number, pv: number[], rank: number) {
+    setPvPreview({ move, pv, rank, step: 0, playing: false });
+    const el = boardWrapRef.current;
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < 90 || rect.bottom > window.innerHeight) {
+        window.scrollTo({ top: rect.top + window.scrollY - 96, behavior: "smooth" });
+      }
+    }
+  }
+
   const currentEval: { value: number; exact: boolean } | null =
     positionAnalysis && turn === playerColor && phase === "playing"
       ? { value: positionAnalysis.analysis.scoreDiscs, exact: positionAnalysis.analysis.exact }
@@ -658,17 +726,42 @@ export function App() {
     setView(tab);
   }
   const bottomNav = <BottomNav active={activeTab} confirmTab={confirmTab} onSelect={goTab} />;
+  const pvpVisible = pvpGame != null && activeTab === "game" && !reviewGame;
+  const pvpElement = pvpGame ? (
+    <div className={pvpVisible ? "" : "hidden"} aria-hidden={!pvpVisible}>
+      <PvpGame
+        key={pvpGame.key}
+        initialBlackName={pvpGame.black}
+        initialWhiteName={pvpGame.white}
+        onExit={() => {
+          setPvpGame(null);
+          setOpponentMode("pvp");
+          setPhase("setup");
+        }}
+        onOpenReview={setReviewGame}
+      />
+    </div>
+  ) : null;
   const bottomSpacer = (
     <div className="pb-safe" aria-hidden="true">
       <div className="h-24" />
     </div>
   );
 
-  if (trainingOpen) {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <SafeAreaTopScrim backgroundColor="var(--bg)" />
-        <main className="mx-auto w-full max-w-xl px-3 pb-4 pt-1 sm:px-4 lg:max-w-5xl">
+  // One shell for every tab: the pvp game element sits at a fixed position
+  // in the tree (hidden outside the game tab) so switching tabs never
+  // unmounts it and loses the game in progress.
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      <SafeAreaTopScrim backgroundColor="var(--bg)" />
+      <main
+        className={
+          view === "history" && !trainingOpen && !reviewGame
+            ? "mx-auto w-full max-w-xl px-3 pb-4 pt-2 sm:px-4 lg:max-w-3xl"
+            : "mx-auto w-full max-w-xl px-3 pb-4 pt-1 sm:px-4 lg:max-w-5xl"
+        }
+      >
+        {trainingOpen ? (
           <Training
             key={trainingKey}
             level={level}
@@ -676,18 +769,7 @@ export function App() {
             onClose={() => { setTrainingOpen(false); setPendingDrill(null); }}
             onRetryGame={startRetryGame}
           />
-          {bottomSpacer}
-        </main>
-        {bottomNav}
-      </div>
-    );
-  }
-
-  if (reviewGame) {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <SafeAreaTopScrim backgroundColor="var(--bg)" />
-        <main className="mx-auto w-full max-w-xl px-3 pb-4 pt-1 sm:px-4 lg:max-w-5xl">
+        ) : reviewGame ? (
           <Review
             game={reviewGame}
             onClose={() => setReviewGame(null)}
@@ -699,30 +781,10 @@ export function App() {
             }}
             onRetryGame={startRetryGame}
           />
-          {bottomSpacer}
-        </main>
-        {bottomNav}
-      </div>
-    );
-  }
-
-  if (view === "history") {
-    return (
-      <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-        <SafeAreaTopScrim backgroundColor="var(--bg)" />
-        <main className="mx-auto w-full max-w-xl px-3 pb-4 pt-2 sm:px-4 lg:max-w-3xl">
+        ) : view === "history" ? (
           <HistoryPanel onOpenReview={setReviewGame} />
-          {bottomSpacer}
-        </main>
-        {bottomNav}
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      <SafeAreaTopScrim backgroundColor="var(--bg)" />
-      <main className="mx-auto w-full max-w-xl px-3 pb-4 pt-1 sm:px-4 lg:max-w-5xl">
+        ) : pvpGame ? null : (
+        <>
         {/* Score + status: pinned so they stay visible with the board and controls. */}
         {phase !== "setup" && (
         <div className="sticky top-0 z-20 -mx-3 bg-[var(--bg)]/95 px-3 pb-0.5 pt-2 backdrop-blur sm:-mx-4 sm:px-4">
@@ -810,19 +872,20 @@ export function App() {
               phase === "setup" ? "order-2 hidden lg:block" : "order-1"
             } lg:sticky lg:top-[92px] lg:order-none lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:self-start`}
             style={{ containerType: "inline-size" }}
+            ref={boardWrapRef}
           >
             <Board
-              board={board}
-              legal={myLegal}
+              board={previewState?.board ?? board}
+              legal={pvPreview ? [] : myLegal}
               showLegalDots={showLegal}
-              lastMove={lastMove}
-              flipped={flipped}
-              hintSq={hint?.sq ?? null}
-              moveCount={kifu.length}
+              lastMove={previewState ? previewState.lastMove : lastMove}
+              flipped={previewState ? previewState.flipped : flipped}
+              hintSq={pvPreview ? null : (hint?.sq ?? null)}
+              moveCount={kifu.length + (pvPreview?.step ?? 0)}
               playerColor={playerColor}
-              interactive={phase === "playing" && turn === playerColor && !thinking}
+              interactive={phase === "playing" && turn === playerColor && !thinking && !pvPreview}
               onCell={onCellClick}
-              markers={boardMarkers}
+              markers={pvPreview ? undefined : boardMarkers}
             />
           </div>
 
@@ -833,6 +896,17 @@ export function App() {
         {phase === "setup" ? (
           <section className="rounded-2xl bg-[var(--surface)] p-3 shadow-sm sm:p-4" aria-label="対局設定">
             <h2 className="text-base font-bold">対局設定</h2>
+            <h3 className="mt-3 text-sm font-bold">対戦相手</h3>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <ChoiceButton selected={opponentMode === "ai"} onClick={() => setOpponentMode("ai")} label="AIと対戦">
+                AIと対戦
+              </ChoiceButton>
+              <ChoiceButton selected={opponentMode === "pvp"} onClick={() => setOpponentMode("pvp")} label="人対人（同じ端末）">
+                人対人（同じ端末）
+              </ChoiceButton>
+            </div>
+            {opponentMode === "ai" ? (
+            <>
             <h3 className="mt-3 text-sm font-bold">手番</h3>
             <div className="mt-2 grid grid-cols-2 gap-2">
               <ChoiceButton
@@ -878,9 +952,62 @@ export function App() {
               <ThinkingToggle showThinking={showThinking} onToggle={() => setShowThinking((v) => !v)} />
               <span className="text-xs text-[var(--dim)]">形勢・候補手・定石・着手評価を表示</span>
             </div>
+            </>
+            ) : (
+            <>
+              <h3 className="mt-3 text-sm font-bold">プレイヤー名（任意）</h3>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <div>
+                  <label htmlFor="pvp-black-name" className="flex items-center gap-1.5 text-sm font-medium">
+                    <span className="stone-black inline-block h-4 w-4 rounded-full" aria-hidden="true" />
+                    黒（先手）
+                  </label>
+                  <input
+                    id="pvp-black-name"
+                    type="text"
+                    value={pvpBlackName}
+                    maxLength={20}
+                    onChange={(e) => setPvpBlackName(e.target.value)}
+                    placeholder="黒"
+                    autoComplete="off"
+                    className="mt-1 min-h-12 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-base"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="pvp-white-name" className="flex items-center gap-1.5 text-sm font-medium">
+                    <span className="stone-white inline-block h-4 w-4 rounded-full" aria-hidden="true" />
+                    白（後手）
+                  </label>
+                  <input
+                    id="pvp-white-name"
+                    type="text"
+                    value={pvpWhiteName}
+                    maxLength={20}
+                    onChange={(e) => setPvpWhiteName(e.target.value)}
+                    placeholder="白"
+                    autoComplete="off"
+                    className="mt-1 min-h-12 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 text-base"
+                  />
+                </div>
+              </div>
+              <p className="mt-2 text-xs leading-relaxed text-[var(--dim)]">
+                同じ端末で黒・白を交代で打ちます。ヒント・思考表示・定石表示などのアシストは使えません。終局後は履歴に保存され、感想戦で振り返れます。
+              </p>
+            </>
+            )}
             <button
               type="button"
-              onClick={() => startGame(playerColor, level)}
+              onClick={() => {
+                if (opponentMode === "pvp") {
+                  try {
+                    localStorage.setItem("othello-pvp-black", pvpBlackName.trim());
+                    localStorage.setItem("othello-pvp-white", pvpWhiteName.trim());
+                  } catch { /* names still apply to this game */ }
+                  setPvpGame({ black: pvpBlackName.trim(), white: pvpWhiteName.trim(), key: Date.now() });
+                } else {
+                  startGame(playerColor, level);
+                }
+              }}
               className="mt-3 min-h-[52px] w-full rounded-xl bg-[var(--accent)] text-lg font-bold text-[var(--on-accent)] active:opacity-80"
             >
               対局開始
@@ -1079,35 +1206,63 @@ export function App() {
                 {phase === "playing" && turn === playerColor && (
                   <div className="mt-1.5 text-sm">
                     <span className="font-bold">候補手</span>
-                    <span className="ml-1 text-xs text-[var(--dim)]">タップで打つ</span>
+                    <span className="ml-1 text-xs text-[var(--dim)]">
+                      上位3手と、その後の最善応酬（読み筋・6手先まで）。タップで盤面再生
+                    </span>
                     {positionAnalysis ? (
-                      <span className="ml-2 inline-flex flex-wrap gap-1.5">
-                        {positionAnalysis.analysis.candidates.slice(0, 3).map((c, i) => (
-                          <button
-                            key={c.move}
-                            type="button"
-                            disabled={thinking}
-                            onClick={() => onCellClick(c.move)}
-                            aria-label={`候補${i + 1} ${squareName(c.move)}を打つ`}
-                            className="min-h-11 rounded-lg bg-[var(--bg)] px-2.5 tabular-nums active:bg-[var(--border)] disabled:opacity-40"
-                          >
-                            <span className="mr-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-[#2e6f8e] text-[10px] font-bold text-white">
-                              {i + 1}
-                            </span>
-                            <span className="font-mono font-bold">{squareName(c.move)}</span>{" "}
-                            {formatDiscs(c.scoreDiscs, positionAnalysis.analysis.exact)}石
-                            {bookNextMoves.includes(c.move) && (
-                              <span className="ml-1 rounded bg-emerald-600 px-1 text-[10px] font-bold text-white">定石</span>
-                            )}
-                          </button>
-                        ))}
-                        <span className="self-center text-xs text-[var(--dim)]">
-                          深さ{positionAnalysis.analysis.depth}・{positionAnalysis.analysis.exact ? "完全読み" : "推定"}・読み筋{" "}
-                          <span className="font-mono">
-                            {positionAnalysis.analysis.pv.map((sq) => (sq < 0 ? "pass" : squareName(sq))).join(" ")}
-                          </span>
-                        </span>
-                      </span>
+                      <>
+                        <div className="mt-1.5 space-y-1.5">
+                          {positionAnalysis.analysis.candidates.slice(0, 3).map((c, i) => (
+                            <div
+                              key={c.move}
+                              className={`rounded-xl px-2 py-1.5 ${
+                                pvPreview?.move === c.move
+                                  ? "bg-[#e7f1ea] outline outline-2 outline-[var(--accent)] dark:bg-[#1e3328]"
+                                  : "bg-[var(--bg)]"
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={thinking}
+                                  onClick={() => openPvPreview(c.move, c.pv, i + 1)}
+                                  aria-label={`候補${i + 1} ${squareName(c.move)}の読み筋を盤面で確認`}
+                                  aria-pressed={pvPreview?.move === c.move}
+                                  className="flex min-h-11 flex-1 items-center rounded-lg px-1.5 text-left tabular-nums active:bg-[var(--border)] disabled:opacity-40"
+                                >
+                                  <span className="mr-1.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2e6f8e] text-[11px] font-bold text-white">
+                                    {i + 1}
+                                  </span>
+                                  <span className="font-mono font-bold">{squareName(c.move)}</span>
+                                  <span className="ml-1.5">
+                                    {formatDiscs(c.scoreDiscs, positionAnalysis.analysis.exact)}石
+                                  </span>
+                                  {bookNextMoves.includes(c.move) && (
+                                    <span className="ml-1.5 rounded bg-emerald-600 px-1 text-[10px] font-bold text-white">定石</span>
+                                  )}
+                                  <span className="ml-auto shrink-0 text-xs font-bold text-[var(--accent)]">読み筋を再生 ›</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={thinking}
+                                  onClick={() => { setPvPreview(null); onCellClick(c.move); }}
+                                  aria-label={`候補${i + 1} ${squareName(c.move)}を打つ`}
+                                  className="min-h-11 shrink-0 rounded-lg bg-[var(--surface)] px-2.5 text-sm font-bold shadow-sm active:bg-[var(--border)] disabled:opacity-40"
+                                >
+                                  打つ
+                                </button>
+                              </div>
+                              <PvLine pv={c.pv} startColor={playerColor} />
+                            </div>
+                          ))}
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--dim)]">
+                          深さ{positionAnalysis.analysis.depth}・
+                          {positionAnalysis.analysis.exact
+                            ? "完全読み（読み筋も正確な最善応酬です）"
+                            : "推定（読み筋は探索で得た最善応酬の見込みです）"}
+                        </p>
+                      </>
                     ) : (
                       <span className="ml-2 text-[var(--dim)]">{analysisThinking ? "計算中…" : "—"}</span>
                     )}
@@ -1202,8 +1357,55 @@ export function App() {
           </div>
 
         </div>
+        </>
+        )}
+        {pvpElement}
         {bottomSpacer}
       </main>
+      {pvPreview && !trainingOpen && !reviewGame && view === "game" && !pvpGame && (
+        <div
+          className="fixed inset-x-3 bottom-24 z-40 mx-auto max-w-xl rounded-2xl border border-[var(--border)] bg-[var(--surface)]/97 p-2 shadow-lg backdrop-blur"
+          role="group"
+          aria-label="読み筋プレビュー操作"
+        >
+          <p className="px-1 text-center text-sm font-bold" role="status" aria-live="polite">
+            候補{pvPreview.rank} {squareName(pvPreview.move)} の読み筋 {pvPreview.step}/{pvPreview.pv.length}手
+            {pvPreview.step > 0 && (
+              <span className="ml-1.5 font-normal text-[var(--dim)]">
+                {(pvPreview.step - 1) % 2 === 0
+                  ? playerColor === BLACK ? "黒" : "白"
+                  : playerColor === BLACK ? "白" : "黒"}
+                {pvPreview.pv[pvPreview.step - 1]! < 0
+                  ? " pass"
+                  : ` ${squareName(pvPreview.pv[pvPreview.step - 1]!)}`}
+              </span>
+            )}
+          </p>
+          <div className="mt-1 grid grid-cols-5 gap-1.5">
+            <button type="button" aria-label="読み筋を1手戻す" disabled={pvPreview.step === 0}
+              onClick={() => setPvPreview((p) => p && { ...p, step: Math.max(0, p.step - 1), playing: false })}
+              className="min-h-11 rounded-lg bg-[var(--bg)] text-sm font-bold disabled:opacity-40">◀ 戻る</button>
+            <button type="button" aria-label={pvPreview.playing ? "自動再生を止める" : "読み筋を自動再生"}
+              onClick={() => setPvPreview((p) => p && {
+                ...p,
+                playing: !p.playing,
+                step: !p.playing && p.step >= p.pv.length ? 0 : p.step,
+              })}
+              className="min-h-11 rounded-lg bg-[var(--bg)] text-sm font-bold">
+              {pvPreview.playing ? "停止" : "自動再生"}
+            </button>
+            <button type="button" aria-label="読み筋を1手進める" disabled={pvPreview.step >= pvPreview.pv.length}
+              onClick={() => setPvPreview((p) => p && { ...p, step: Math.min(p.pv.length, p.step + 1), playing: false })}
+              className="min-h-11 rounded-lg bg-[var(--bg)] text-sm font-bold disabled:opacity-40">進む ▶</button>
+            <button type="button" aria-label={`候補${pvPreview.rank} ${squareName(pvPreview.move)}を打つ`}
+              onClick={() => { const m = pvPreview.move; setPvPreview(null); onCellClick(m); }}
+              className="min-h-11 rounded-lg bg-[var(--accent)] text-sm font-bold text-[var(--on-accent)]">この手を打つ</button>
+            <button type="button" aria-label="読み筋プレビューを閉じる"
+              onClick={() => setPvPreview(null)}
+              className="min-h-11 rounded-lg bg-[var(--bg)] text-sm font-bold">閉じる</button>
+          </div>
+        </div>
+      )}
       {bottomNav}
     </div>
   );
@@ -1451,5 +1653,33 @@ function BottomNav({
         })}
       </div>
     </nav>
+  );
+}
+
+/**
+ * A candidate's best-response line: ●f5 → ○d6 → ●c5 … with the mover's
+ * stone colour on each entry and passes spelled out. Wraps on phones.
+ */
+function PvLine({ pv, startColor }: { pv: number[]; startColor: Color }) {
+  return (
+    <p className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 px-1.5 font-mono text-[13px] tabular-nums text-[var(--dim)]">
+      <span className="font-sans text-[11px] font-bold">読み筋</span>
+      {pv.map((e, i) => {
+        const side = i % 2 === 0 ? startColor : opponent(startColor);
+        return (
+          <span key={i} className="flex items-center gap-1">
+            {i > 0 && <span aria-hidden="true">→</span>}
+            <span
+              aria-hidden="true"
+              className={`${side === BLACK ? "stone-black" : "stone-white"} inline-block h-3 w-3 rounded-full`}
+            />
+            <span className={i === 0 ? "font-bold text-[var(--text)]" : ""}>
+              {e < 0 ? "pass" : squareName(e)}
+            </span>
+          </span>
+        );
+      })}
+      {pv.length < 6 && <span className="font-sans text-[11px]">（ここまで）</span>}
+    </p>
   );
 }
