@@ -49,6 +49,8 @@ export interface ReviewGame {
   finished?: boolean;
   /** History row id, when opened from the list / import (commentary cache). */
   gameId?: number;
+  /** Human-vs-human game: kept out of the user's cumulative statistics. */
+  pvp?: boolean;
   /** Stored one-sentence commentary, shown until the analysis completes. */
   commentary?: string;
   commentarySource?: "light" | "analysis";
@@ -156,6 +158,12 @@ export function Review({
     setAnalyses(results);
     setProgress(null);
     setComplete(true);
+    if (game.pvp && game.gameId == null) {
+      // Without a history row the server cannot tell this analysis belongs
+      // to a pvp game, and it would count as the user's own.
+      setSaveNote("対局が履歴に保存されていないため、解析結果は保存しません");
+      return;
+    }
     try {
       await api.saveAnalysis({
         kifu: kifu.join(" "),
@@ -381,6 +389,10 @@ export function Review({
   // Past saved analyses for the report's cumulative-tendency section.
   useEffect(() => {
     if (!complete) return;
+    if (game.pvp) {
+      setPastState({ status: "excluded" });
+      return;
+    }
     let cancelled = false;
     void (async () => {
       try {
@@ -409,7 +421,11 @@ export function Review({
     return () => {
       cancelled = true;
     };
-  }, [complete]);
+  }, [complete, game.pvp]);
+
+  // A pvp game has no "you": name the sides by colour instead.
+  const meLabel = game.pvp ? (playerColor === BLACK ? "黒" : "白") : "あなた";
+  const oppLabel = game.pvp ? (playerColor === BLACK ? "白" : "黒") : "AI";
 
   const report = useMemo(
     () =>
@@ -421,11 +437,16 @@ export function Review({
             boards: replay.boards,
             resultLabel: game.resultLabel,
             level: game.level,
+            pvp: game.pvp,
+            outcome:
+              game.commentaryContext && game.commentaryContext.outcome !== "unfinished"
+                ? game.commentaryContext.outcome
+                : undefined,
             unfinished: game.finished === false,
             past: pastState,
           })
         : null,
-    [complete, analyses, playerColor, kifu, replay, game.resultLabel, game.level, game.finished, pastState],
+    [complete, analyses, playerColor, kifu, replay, game.resultLabel, game.level, game.finished, game.pvp, game.commentaryContext, pastState],
   );
 
   // One-sentence commentary: light estimate until the full analysis is in,
@@ -594,7 +615,7 @@ export function Review({
               : ply === 0
                 ? "初期局面"
                 : `${ply}手目 ${kifu[ply - 1]} まで`}
-            {" "}・ 次は{turn === BLACK ? "黒" : "白"}番{turn === playerColor ? "（あなた）" : "（AI）"}
+            {" "}・ 次は{turn === BLACK ? "黒" : "白"}番{game.pvp ? "" : turn === playerColor ? "（あなた）" : "（AI）"}
           </p>
           {/* Replay controls */}
           <div className="mt-1 grid grid-cols-4 gap-2">
@@ -697,7 +718,7 @@ export function Review({
           {bestScore != null && bestSq != null && candidates.length > 0 && (
             <section className="mt-2.5 rounded-2xl bg-[var(--surface)] p-3 shadow-sm" aria-label="手の理由">
               <h3 className="text-sm font-bold">
-                なぜこの手か（{turn === BLACK ? "黒" : "白"}番{turn === playerColor ? "・あなた" : "・AI"}）
+                なぜこの手か（{turn === BLACK ? "黒" : "白"}番{game.pvp ? "" : turn === playerColor ? "・あなた" : "・AI"}）
                 {pvThinking && <span className="ml-2 text-xs font-medium text-[var(--dim)]">読み筋を計算中…</span>}
               </h3>
               <div className="mt-2 space-y-3">
@@ -884,7 +905,7 @@ export function Review({
                   <p>
                     {playedAnalysis.ply}手目{" "}
                     <span className="font-mono font-bold">{playedAnalysis.move}</span>
-                    （{playedAnalysis.color === (playerColor === BLACK ? "black" : "white") ? "あなた" : "AI"}）
+                    （{playedAnalysis.color === (playerColor === BLACK ? "black" : "white") ? meLabel : oppLabel}）
                     <span className={`ml-2 rounded-md px-1.5 py-0.5 text-xs font-bold ${CLASS_STYLE[playedAnalysis.classification]}`}>
                       {playedAnalysis.classification}
                     </span>
@@ -927,7 +948,7 @@ export function Review({
                   onSelectPly={jumpTo}
                 />
                 <p className="text-center text-[10px] text-[var(--dim)]">
-                  形勢の推移（あなた視点）・グラフをタップで局面移動
+                  形勢の推移（{meLabel}視点）・グラフをタップで局面移動
                 </p>
               </div>
             )}
@@ -1004,7 +1025,7 @@ export function Review({
           {/* Summary */}
           {summary && (
             <section className="rounded-2xl bg-[var(--surface)] p-3 shadow-sm" aria-label="感想戦サマリ">
-              <h3 className="text-sm font-bold">サマリ（あなたの手）</h3>
+              <h3 className="text-sm font-bold">サマリ（{meLabel}の手）</h3>
               <p className="mt-1 text-sm tabular-nums">
                 総石損 <span className="font-bold">{summary.totalLoss.toFixed(1)}石</span>
                 （平均 {summary.avgLoss.toFixed(2)}石/手）・ 最善手率{" "}
@@ -1165,7 +1186,7 @@ export function Review({
                     >
                       <span className="text-[var(--dim)]">{i + 1}.</span>
                       <span className="font-mono font-bold">{entry}</span>
-                      <span className="text-[10px] text-[var(--dim)]">{isUser ? "あなた" : "AI"}</span>
+                      <span className="text-[10px] text-[var(--dim)]">{isUser ? meLabel : oppLabel}</span>
                       {isDeviation && (
                         <span className="rounded bg-amber-600 px-1 text-[10px] font-bold text-white">定石外れ</span>
                       )}

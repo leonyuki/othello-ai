@@ -42,7 +42,7 @@ const LEVEL_INFO: Record<Level, { name: string; chip: string; short: string; des
   1: { name: "Lv1 初級", chip: "Lv1 初級", short: "肩慣らしに", desc: "浅い読み＋ときどきミス。肩慣らしに" },
   2: { name: "Lv2 中級", chip: "Lv2 中級", short: "基本の手筋", desc: "角と着手数を意識する基本の手筋" },
   3: { name: "Lv3 上級", chip: "Lv3 上級", short: "空き16から完全読み", desc: "深い読み＋空き16マスから終盤完全読み（17マスでも挑戦）" },
-  4: { name: "Lv4 最強", chip: "Lv4 最強", short: "空き17から完全読み", desc: "最深の読み＋空き17マスから完全読み（18マスでも挑戦）。1手数秒かかることがあります" },
+  4: { name: "Lv4 最強", chip: "Lv4 最強", short: "空き18から完全読み", desc: "最深の読み＋空き18マスから完全読み（20マスまで挑戦）。1手数秒かかることがあります" },
 };
 
 type View = "game" | "history";
@@ -142,6 +142,10 @@ export function App() {
     try { return localStorage.getItem("othello-pvp-white") ?? ""; } catch { return ""; }
   });
   const [pvpGame, setPvpGame] = useState<{ black: string; white: string; key: number } | null>(null);
+  // Set by PvpGame while an unfinished game would be lost by discarding it.
+  const pvpActiveRef = useRef(false);
+  // Retry game waiting for the user to confirm discarding that pvp game.
+  const [pendingRetry, setPendingRetry] = useState<RetryGameRequest | null>(null);
   // Candidate PV preview: replay a top-3 candidate's best-response line on
   // the board before committing to the move.
   const [pvPreview, setPvPreview] = useState<{
@@ -164,6 +168,9 @@ export function App() {
   useEffect(() => {
     setPvPreview(null);
   }, [board, turn, phase, showThinking, view, trainingOpen, reviewGame, pvpGame]);
+  useEffect(() => {
+    setPendingRetry(null);
+  }, [view, trainingOpen, reviewGame]);
   useEffect(() => {
     if (!pvPreview?.playing) return;
     const t = setInterval(() => {
@@ -283,6 +290,12 @@ export function App() {
     resetThinking();
     setReviewGame(null);
     setPhase("setup");
+  }
+
+  /** Retry game, asking first when it would discard a pvp game in progress. */
+  function requestRetryGame(req: RetryGameRequest) {
+    if (pvpActiveRef.current) setPendingRetry(req);
+    else startRetryGame(req);
   }
 
   /** Restart a real game from a drill/review position (リトライ対局). */
@@ -739,6 +752,7 @@ export function App() {
           setPhase("setup");
         }}
         onOpenReview={setReviewGame}
+        onActiveChange={(active) => { pvpActiveRef.current = active; }}
       />
     </div>
   ) : null;
@@ -767,7 +781,7 @@ export function App() {
             level={level}
             initialDrill={pendingDrill}
             onClose={() => { setTrainingOpen(false); setPendingDrill(null); }}
-            onRetryGame={startRetryGame}
+            onRetryGame={requestRetryGame}
           />
         ) : reviewGame ? (
           <Review
@@ -779,7 +793,7 @@ export function App() {
               setReviewGame(null);
               setTrainingOpen(true);
             }}
-            onRetryGame={startRetryGame}
+            onRetryGame={requestRetryGame}
           />
         ) : view === "history" ? (
           <HistoryPanel onOpenReview={setReviewGame} />
@@ -1403,6 +1417,33 @@ export function App() {
             <button type="button" aria-label="読み筋プレビューを閉じる"
               onClick={() => setPvPreview(null)}
               className="min-h-11 rounded-lg bg-[var(--bg)] text-sm font-bold">閉じる</button>
+          </div>
+        </div>
+      )}
+      {pendingRetry && (
+        <div
+          className="fixed inset-x-3 bottom-24 z-40 mx-auto max-w-xl rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-lg"
+          role="alertdialog"
+          aria-label="人対人の対局を破棄する確認"
+        >
+          <p className="text-center text-sm font-bold" role="status" aria-live="polite">
+            人対人の対局が途中です。破棄してAIと対戦しますか？
+          </p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingRetry(null)}
+              className="min-h-11 rounded-lg bg-[var(--bg)] text-sm font-bold"
+            >
+              やめる
+            </button>
+            <button
+              type="button"
+              onClick={() => { const req = pendingRetry; setPendingRetry(null); startRetryGame(req); }}
+              className="min-h-11 rounded-lg bg-red-600 text-sm font-bold text-white"
+            >
+              破棄して対戦
+            </button>
           </div>
         </div>
       )}

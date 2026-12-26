@@ -8,9 +8,10 @@
 // Int8-quantized in pattern-weights.ts, split into stages by disc count.
 //
 // Mirror/transpose symmetry inside a pattern is folded: the canonical index
-// is min(index, symmetric index), halving each table. Colour antisymmetry is
-// enforced on the exported weights (W[complement(i)] = -W[i]), so indices can
-// be kept from Black's perspective and the sum signed by the side to move.
+// is min(index, symmetric index), halving each table. Colour antisymmetry
+// (W[complement(i)] = -W[i]) holds by construction: only one slot of each
+// complementary pair is stored, and indices can be kept from Black's
+// perspective with the sum signed by the side to move.
 
 export interface PatternClass {
   name: string;
@@ -24,6 +25,10 @@ export interface PatternClass {
   canonSize: number;
   /** Map raw ternary index -> canonical slot. */
   canon: Int32Array;
+  /** Number of stored weights (one per colour-complementary slot pair). */
+  storeSize: number;
+  /** Map raw ternary index -> +-(stored weight number + 1); 0 = weight 0. */
+  stored: Int32Array;
 }
 
 function row(r: number): number[] {
@@ -56,7 +61,30 @@ function makeClass(name: string, instances: number[][], symmetry: number[]): Pat
     if (slotOf[key] === -1) slotOf[key] = next++;
     canon[idx] = slotOf[key]!;
   }
-  return { name, instances, symmetry, size, canonSize: next, canon };
+  // Colour complement: swap digits 1 and 2. Slots are visited in canonical
+  // order; the first of each pair gets the next stored weight.
+  const slotStored = new Int32Array(next);
+  const seen = new Uint8Array(next);
+  let storeSize = 0;
+  const stored = new Int32Array(size);
+  for (let idx = 0; idx < size; idx++) {
+    const slot = canon[idx]!;
+    if (seen[slot] === 0) {
+      let rest = idx, comp = 0, pow = 1;
+      for (let i = 0; i < n; i++) {
+        const d = rest % 3; rest = (rest / 3) | 0;
+        comp += (d === 0 ? 0 : 3 - d) * pow; pow *= 3;
+      }
+      const other = canon[comp]!;
+      seen[slot] = 1; seen[other] = 1;
+      if (other !== slot) {
+        slotStored[slot] = ++storeSize;
+        slotStored[other] = -storeSize;
+      }
+    }
+    stored[idx] = slotStored[slot]!;
+  }
+  return { name, instances, symmetry, size, canonSize: next, canon, storeSize, stored };
 }
 
 export const PATTERN_CLASSES: PatternClass[] = [
@@ -84,14 +112,21 @@ export const PATTERN_CLASSES: PatternClass[] = [
     [56, 57, 58, 48, 49, 50, 40, 41, 42],
     [63, 62, 61, 55, 54, 53, 47, 46, 45],
   ], [0, 3, 6, 1, 4, 7, 2, 5, 8]),
+  // Corner 2x5 blocks along each edge, corner at position 0.
+  makeClass("corner10", [
+    [0, 1, 8], [0, 8, 1], [7, -1, 8], [7, 8, -1],
+    [56, 1, -8], [56, -8, 1], [63, -1, -8], [63, -8, -1],
+  ].map(([corner, along, inward]) => [0, 1].flatMap((r) =>
+    [0, 1, 2, 3, 4].map((i) => corner! + along! * i + inward! * r))),
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]),
 ];
 
-/** Total pattern instances evaluated per leaf. */
+/** Every pattern instance evaluated per leaf. */
 export const PATTERN_INSTANCES: Array<{ cls: number; squares: number[] }> = [];
 PATTERN_CLASSES.forEach((pc, cls) => {
   for (const squares of pc.instances) PATTERN_INSTANCES.push({ cls, squares });
 });
-export const NUM_INSTANCES = PATTERN_INSTANCES.length; // 34
+export const NUM_INSTANCES = PATTERN_INSTANCES.length;
 
 /** Per square: [instanceIndex, digitPosition] pairs it belongs to. */
 export const SQUARE_PATTERNS: Array<Array<readonly [number, number]>> = Array.from(
@@ -105,12 +140,15 @@ PATTERN_INSTANCES.forEach((inst, ii) => {
 
 export const POW3 = [1, 3, 9, 27, 81, 243, 729, 2187, 6561, 19683, 59049];
 
-/** Stage split by disc count: stages of 8 discs (stage 0 = discs 4..11,
- *  stage 6 = discs 52+; the exact solver covers the last empties). */
-export const NUM_STAGES = 7;
+/** Stage split by disc count: stage s covers STAGE_STARTS[s] ..
+ *  STAGE_STARTS[s + 1] - 1 discs. engine-tools/train-wthor.cpp takes the same
+ *  list on its command line and export-weights.ts checks that they agree. */
+export const STAGE_STARTS = [4, 16, 22, 28, 34, 40, 46, 52];
+export const NUM_STAGES = STAGE_STARTS.length;
+const STAGE_OF = Uint8Array.from({ length: 65 }, (_, discs) =>
+  Math.max(0, STAGE_STARTS.filter((start) => start <= discs).length - 1));
 export function stageOf(discs: number): number {
-  const s = (discs - 4) >> 3;
-  return s < 0 ? 0 : s >= NUM_STAGES ? NUM_STAGES - 1 : s;
+  return STAGE_OF[discs]!;
 }
 
 /** Ternary indices (Black perspective) for every instance, from an array board. */

@@ -12,6 +12,7 @@ initialBoard,
 legalMoves,
 opponent,
 squareName,
+type PositionAnalysis,
 type Color,
 } from "./othello";
 import { parseSquare } from "./joseki";
@@ -20,7 +21,13 @@ import { parseSquare } from "./joseki";
 // per-square gain/loss display), not just the top 5.
 // v4: pattern-blend evaluation + Multi-ProbCut search. Saved v3 analyses are
 // not reused; they are recomputed once with the new engine and saved as v4.
-export const ANALYSIS_VERSION = 4;
+// v5: evaluation retrained on tournament games, whose midgame values are in
+// real discs (v4 understated them several times over), so v4 is recomputed.
+// v6: the best and the played move are searched deeper than the rest, to the
+// end of the game from about 24 empties; losses of v5 were less accurate.
+// v7: the game is analyzed from its last move to its first, so the played move
+// gets the value of the position it led to; more accurate at the same cost.
+export const ANALYSIS_VERSION = 7;
 
 export type MoveClass = "最善" | "好手" | "疑問手" | "悪手" | "大悪手";
 
@@ -99,16 +106,22 @@ export function replayKifu(kifu: string[]): ReplayState {
   return { boards, turns, lastMoves, playedSquares };
 }
 
-function budgetFor(empties: number): { budgetMs: number; maxDepth: number } {
+/** Budget per move. `last`: no later position has been analyzed yet, so the
+ *  played move needs a search of its own. */
+function budgetFor(empties: number, last: boolean): { budgetMs: number; maxDepth: number } {
   if (empties <= 16) return { budgetMs: 5000, maxDepth: 16 };
-  if (empties <= 24) return { budgetMs: 350, maxDepth: 11 };
-  return { budgetMs: 250, maxDepth: 10 };
+  if (empties <= 24) return { budgetMs: last ? 900 : 480, maxDepth: 11 };
+  if (empties <= 34) return { budgetMs: last ? 400 : 460, maxDepth: 10 };
+  if (empties <= 50) return { budgetMs: last ? 240 : 300, maxDepth: 10 };
+  return { budgetMs: last ? 240 : 120, maxDepth: 10 };
 }
 
 /**
- * Analyze every move of a game, reporting progress after each move.
- * Sequential on purpose: the transposition table warms up across positions,
- * which makes the exact endgame solves after the first one cheap.
+ * Analyze every move of a game, from the last to the first, reporting progress
+ * after each move. The value of the played move is the value of the position
+ * after it, which has just been analyzed, and the transposition table still
+ * holds that search; so the time goes into the alternatives. `partial` is
+ * indexed by ply - 1 and has holes at the moves not analyzed yet.
  */
 export async function analyzeGame(
   kifu: string[],
@@ -118,29 +131,32 @@ export async function analyzeGame(
 ): Promise<MoveAnalysis[]> {
   const replay = replayKifu(kifu);
   const total = Math.min(kifu.length, replay.boards.length - 1);
-  const results: MoveAnalysis[] = [];
-  for (let i = 0; i < total; i++) {
-    if (isCancelled?.()) break;
+  const results: MoveAnalysis[] = new Array<MoveAnalysis>(total);
+  let next: { analysis: PositionAnalysis; color: Color; evalUser: number } | undefined;
+  for (let i = total - 1; i >= 0; i--) {
+    if (isCancelled?.()) return [];
     const entry = kifu[i]!;
     const turn = replay.turns[i]!;
     const board = Int8Array.from(replay.boards[i]!);
     const userSign = turn === playerColor ? 1 : -1;
+    const { empty } = countStones(board);
     if (entry === "pass") {
-      const prev = results[results.length - 1];
-      const evalUser = prev ? prev.evalAfterUserDiscs : 0;
-      results.push({
+      const evalUser = next ? next.evalUser : 0; // corrected below if no move follows
+      results[i] = {
         ply: i + 1, move: "pass", color: turn === BLACK ? "black" : "white",
         bestMove: null, lossDiscs: 0, playedDiscs: 0, bestDiscs: 0,
-        exact: countStones(board).empty <= 16, depth: 0, candidates: [], pv: [],
+        exact: empty <= 16, depth: 0, candidates: [], pv: [],
         evalBeforeUserDiscs: evalUser, evalAfterUserDiscs: evalUser,
         classification: "最善",
-      });
+      };
     } else {
-      const { empty } = countStones(board);
-      const { budgetMs, maxDepth } = budgetFor(empty);
-      const analysis = await analyzePositionAsync(board, turn, { budgetMs, maxDepth, isCancelled, pvExtend: false });
-      if (isCancelled?.()) return [];
+      const { budgetMs, maxDepth } = budgetFor(empty, next === undefined);
       const playedSq = parseSquare(entry);
+      const analysis = await analyzePositionAsync(board, turn, {
+        budgetMs, maxDepth, isCancelled, pvExtend: false, focusMove: playedSq,
+        next: next && { analysis: next.analysis, sameSide: next.color === turn },
+      });
+      if (isCancelled?.()) return [];
       const played = analysis.candidates.find((c) => c.move === playedSq);
       // Candidates always cover every legal move; if the played move were
       // somehow unscored, assume the worst candidate rather than 0 loss.
@@ -148,7 +164,7 @@ export async function analyzeGame(
         ? played.scoreDiscs
         : analysis.candidates[analysis.candidates.length - 1]!.scoreDiscs;
       const loss = Math.max(0, analysis.scoreDiscs - playedDiscs);
-      results.push({
+      results[i] = {
         ply: i + 1,
         move: entry,
         color: turn === BLACK ? "black" : "white",
@@ -164,12 +180,12 @@ export async function analyzeGame(
         })),
         pv: analysis.pv.map((sq) => (sq < 0 ? "pass" : squareName(sq))),
         evalBeforeUserDiscs: userSign * analysis.scoreDiscs,
-        // Filled in below from the next position / final score.
-        evalAfterUserDiscs: userSign * playedDiscs,
+        evalAfterUserDiscs: next ? next.evalUser : userSign * playedDiscs,
         classification: classifyLoss(loss),
-      });
+      };
+      next = { analysis, color: turn, evalUser: userSign * analysis.scoreDiscs };
     }
-    onProgress?.(i + 1, total, [...results]);
+    onProgress?.(total - i, total, results.slice());
   }
   // evalAfter from the next analyzed position when available (more accurate
   // than the played-move value from the previous search), else final count.
@@ -184,7 +200,7 @@ export async function analyzeGame(
     const next = results.slice(i + 1).find((r) => r.move !== "pass");
     if (results[i]!.move === "pass") {
       // A forced pass does not change the position value.
-      const v = next ? next.evalBeforeUserDiscs : gameOver ? finalUser : results[i]!.evalBeforeUserDiscs;
+      const v = next ? next.evalBeforeUserDiscs : gameOver ? finalUser : i > 0 ? results[i - 1]!.evalAfterUserDiscs : 0;
       results[i]!.evalBeforeUserDiscs = v;
       results[i]!.evalAfterUserDiscs = v;
     } else if (next) {

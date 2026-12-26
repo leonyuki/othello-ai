@@ -141,7 +141,9 @@ export function Training({
       (savedQuery.data?.items ?? []).map((i) => `${i.kifu}|${i.playerColor}`),
     );
     return (historyQuery.data?.games ?? []).filter(
-      (g) => g.kifu && !savedKeys.has(`${g.kifu}|${g.playerColor}`),
+      // Human-vs-human games are not the user's own record (see
+      // listSavedAnalyses), so they are never offered for diagnosis.
+      (g) => g.kifu && g.source !== "pvp" && !savedKeys.has(`${g.kifu}|${g.playerColor}`),
     );
   }, [savedQuery.data, historyQuery.data]);
 

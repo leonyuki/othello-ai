@@ -444,6 +444,7 @@ export function HistoryPanel({
       finished: g.finished,
       level: g.source === "ai" ? g.level : undefined,
       gameId: g.id,
+      pvp: g.source === "pvp",
       commentary: commentaryOf(view) ?? undefined,
       commentarySource:
         generated[g.id]?.source ?? g.commentarySource ?? undefined,

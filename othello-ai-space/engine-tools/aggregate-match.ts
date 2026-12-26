@@ -13,7 +13,9 @@ for (const file of process.argv.slice(2)) {
     scores.push(...r.scores);
   }
 }
-const { mean, half } = scoreCI(scores);
+// The two games of a pair share an opening: the independent unit is the pair.
+const pairScores = scores.filter((_, i) => i % 2 === 0).map((s, i) => (s + scores[i * 2 + 1]!) / 2);
+const { mean, half } = scoreCI(pairScores);
 const wins = scores.filter((s) => s === 1).length;
 const draws = scores.filter((s) => s === 0.5).length;
 const losses = scores.filter((s) => s === 0).length;

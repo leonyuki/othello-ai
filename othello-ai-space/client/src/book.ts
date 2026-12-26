@@ -1,7 +1,7 @@
 // AI opening book: precomputed best moves (separate from the named-joseki
 // learning book in joseki.ts). Positions are canonicalised under the 8 board
 // symmetries; entries store the top moves in canonical orientation.
-// Generated offline by engine-tools/gen-book.ts into book-data.ts.
+// Entries come from self-play lines solved exactly at 26 empties (book-data.ts).
 
 import type { Color } from "./othello";
 import { BOOK_B64, BOOK_ENTRIES } from "./book-data";

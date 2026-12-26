@@ -57,6 +57,8 @@ analyses: MoveAnalysis[];
 export type PastState =
 | { status: "loading"}
 | { status: "error"}
+/** Human-vs-human game: not comparable with the user's own record. */
+| { status: "excluded"}
 | { status: "ready"; games: PastGameAnalysis[]};
 
 export interface ReportArgs {
@@ -70,6 +72,11 @@ level?: number;
 /** Imported partial kifu: not finished, but also not a resignation. */
 unfinished?: boolean;
 past: PastState;
+/** Recorded result, when known: a resignation or timeout cannot be derived
+ *  from the board, and the opponent may be the one who resigned. */
+outcome?: "win" | "lose" | "draw";
+/** Human-vs-human game: name the sides 黒/白 instead of あなた/AI. */
+pvp?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -324,6 +331,8 @@ return hits;
 export function buildImprovementReport(args: ReportArgs): ImprovementReport {
 const { analyses, playerColor, kifu, boards} = args;
 const userColor = playerColor === BLACK? "black": "white";
+const me = args.pvp ? (playerColor === BLACK ? "黒" : "白") : "あなた";
+const opp = args.pvp ? (playerColor === BLACK ? "白" : "黒") : "AI";
 const summary = summarizeReview(analyses, playerColor);
 
 const moveNoOf = new Map<number, number>();
@@ -347,7 +356,9 @@ const unfinished = !gameOver && args.unfinished === true;
 const resigned =!gameOver && !unfinished;
 const myFinal = playerColor === BLACK? finalCounts.black: finalCounts.white;
 const aiFinal = playerColor === BLACK? finalCounts.white: finalCounts.black;
-const outcome: "win" | "lose" | "draw" = resigned
+const outcome: "win" | "lose" | "draw" = !unfinished && args.outcome
+? args.outcome
+: resigned
 ? "lose"
 : myFinal > aiFinal
 ? "win"
@@ -361,9 +372,9 @@ args.resultLabel??
 : resigned
 ? `投了（${totalPlayed}手目まで）`
 : outcome === "win"
-? `あなたの勝ち ${myFinal}-${aiFinal}`
+? `${me}の勝ち ${myFinal}-${aiFinal}`
 : outcome === "lose"
-? `AIの勝ち ${aiFinal}-${myFinal}`
+? `${opp}の勝ち ${aiFinal}-${myFinal}`
 : `引き分け ${myFinal}-${aiFinal}`);
 
 // Phase statistics (user moves).
@@ -449,7 +460,7 @@ lead += `途中棋譜のため、このレポートは${totalPlayed}手目まで
 } else if (resigned) {
 lead += `投了したため、このレポートは${totalPlayed}手目までの解析に基づきます。`;
 }
-lead += `あなたの手は${summary.userMoves}手で、総石損は約${f1(summary.totalLoss)}石（平均${summary.avgLoss.toFixed(2)}石/手）、最善手率は${pct(summary.bestRate)}でした。`;
+lead += `${me}の手は${summary.userMoves}手で、総石損は約${f1(summary.totalLoss)}石（平均${summary.avgLoss.toFixed(2)}石/手）、最善手率は${pct(summary.bestRate)}でした。`;
 lead +=
 exactMine.length > 0
 ? `石損のうち中盤以前は推定値ですが、空き16マス以下の完全読み範囲では約${f1(exactLoss)}石の損が正確に分かっています。`
@@ -464,19 +475,19 @@ const tpLead = outcome === "win" ? "一度形勢を逆転させたのは" : "勝
 const tpTail = outcome === "win" ? "その後盛り返して勝ち切りましたが、ここがこの対局で最も大きな分岐点でした。" : "ここがこの対局で最も大きな分岐点です。";
 paras.push(
 tp.evalBeforeUserDiscs < 1
-? `${tpLead}${moveRef(tp)}で、形勢があなた視点で${signed(tp.evalBeforeUserDiscs)}石の互角圏から${signed(tp.evalAfterUserDiscs)}石へ不利に傾きました。${tpTail}`
-: `${tpLead}${moveRef(tp)}で、形勢があなた視点で${signed(tp.evalBeforeUserDiscs)}石から${signed(tp.evalAfterUserDiscs)}石へ逆転しました。${tpTail}`,
+? `${tpLead}${moveRef(tp)}で、形勢が${me}視点で${signed(tp.evalBeforeUserDiscs)}石の互角圏から${signed(tp.evalAfterUserDiscs)}石へ不利に傾きました。${tpTail}`
+: `${tpLead}${moveRef(tp)}で、形勢が${me}視点で${signed(tp.evalBeforeUserDiscs)}石から${signed(tp.evalAfterUserDiscs)}石へ逆転しました。${tpTail}`,
 );
 } else if (outcome === "win") {
 paras.push(
 aiLoss > summary.totalLoss + 2
-? `形勢を逆転させるような大きな悪手はなく、AI側の石損（約${f1(aiLoss)}石、推定含む）があなたの石損を上回ったことも勝因の一つです。`
+? `形勢を逆転させるような大きな悪手はなく、${opp}側の石損（約${f1(aiLoss)}石、推定含む）が${me}の石損を上回ったことも勝因の一つです。`
 : `形勢を逆転させるような大きな悪手はなく、優位を保ったまま勝ち切りました。`,
 );
 } else if (outcome === "lose" &&!resigned) {
 paras.push(
 summary.totalLoss < 8
-? `一度の逆転というより、AI側の石損が約${f1(aiLoss)}石（推定含む）と小さく、少しずつ差が開いた対局でした。`
+? `一度の逆転というより、${opp}側の石損が約${f1(aiLoss)}石（推定含む）と小さく、少しずつ差が開いた対局でした。`
 : `決定的な一手というより、石損の積み重ねで差が開いた対局でした。`,
 );
 }
@@ -549,8 +560,8 @@ let text = bookEnded
 : `${joseki.bookPlies}手目まで定石通りでしたが、${devMoveNo}手目`;
 if (dev && dev.move!== "pass" && !bookEnded) {
 text += deviationByUser
-? `にあなたが ${dev.move} と打って定石から外れました。`
-: `にAIが ${dev.move} と打って定石から外れました（あなたのミスではありません）。`;
+? `に${me}が ${dev.move} と打って定石から外れました。`
+: `に${opp}が ${dev.move} と打って定石から外れました（${me}のミスではありません）。`;
 if (deviationByUser) {
 text +=
 dev.lossDiscs < 0.5
@@ -572,8 +583,8 @@ const nextUser = mine.find((a) => (moveNoOf.get(a.ply)?? a.ply) > devMoveNo);
 if (nextUser) {
 text +=
 nextUser.lossDiscs < 1.5
-? `その後のあなたの${moveRef(nextUser).replace(/（.*）/, "")}は大きな損がなく、定石外れへの対応はできていました。`
-: `ただし、その後のあなたの${moveRef(nextUser)}で損をしており、相手の定石外れへの対応が課題になりました。`;
+? `その後の${me}の${moveRef(nextUser).replace(/（.*）/, "")}は大きな損がなく、定石外れへの対応はできていました。`
+: `ただし、その後の${me}の${moveRef(nextUser)}で損をしており、相手の定石外れへの対応が課題になりました。`;
 if (nextUser.lossDiscs >= 1.5) jumps.push(jumpToMove(nextUser));
 }
 }
@@ -674,13 +685,13 @@ const end = phaseStats.endgame;
 if (exactMine.length === 0) {
 paras.push(
 unfinished
-? `途中棋譜で完全読み範囲（空き16マス以下）まで進んでいないため、最後の詰めの正確さは評価できません。最後のあなたの${lastUserMoves.length}手の石損は約${f1(lastLoss)}石（推定）でした。`
+? `途中棋譜で完全読み範囲（空き16マス以下）まで進んでいないため、最後の詰めの正確さは評価できません。最後の${me}の${lastUserMoves.length}手の石損は約${f1(lastLoss)}石（推定）でした。`
 : resigned
-? `完全読み範囲（空き16マス以下）まで進む前に投了しているため、最後の詰めの正確さは評価できません。投了直前のあなたの${lastUserMoves.length}手の石損は約${f1(lastLoss)}石（推定）でした。`
-: "完全読み範囲のあなたの手がなかったため、最後の詰めの評価はありません。",
+? `完全読み範囲（空き16マス以下）まで進む前に投了しているため、最後の詰めの正確さは評価できません。投了直前の${me}の${lastUserMoves.length}手の石損は約${f1(lastLoss)}石（推定）でした。`
+: `完全読み範囲の${me}の手がなかったため、最後の詰めの評価はありません。`,
 );
 } else {
-let text = `${unfinished ? "途中棋譜のため、記録のある範囲までの評価です。" : resigned ? "投了時点までの評価です。" : ""}終盤（41手以降）の石損は約${f1(end.loss)}石で、そのうち完全読み範囲（空き16マス以下、あなたの${exactMine.length}手）の損は約${f1(exactLoss)}石と正確に分かっています。`;
+let text = `${unfinished ? "途中棋譜のため、記録のある範囲までの評価です。" : resigned ? "投了時点までの評価です。" : ""}終盤（41手以降）の石損は約${f1(end.loss)}石で、そのうち完全読み範囲（空き16マス以下、${me}の${exactMine.length}手）の損は約${f1(exactLoss)}石と正確に分かっています。`;
 if (end.loss - exactLoss >= 3 && end.loss - exactLoss > exactLoss) {
 text += `終盤の損の大半は、完全読み範囲に入る前（空き17マス以上）の推定値によるものです。`;
 }
@@ -712,8 +723,8 @@ const lastExact = exactMine.slice(-3);
 const lastExactLoss = lastExact.reduce((sum, a) => sum + a.lossDiscs, 0);
 paras.push(
 lastExactLoss < 0.5
-? `完全読み範囲の最後のあなたの${lastExact.length}手はほぼ最善で、締めくくりは正確でした。`
-: `完全読み範囲の最後のあなたの${lastExact.length}手の石損は合計約${f1(lastExactLoss)}石（完全読み）でした。`,
+? `完全読み範囲の最後の${me}の${lastExact.length}手はほぼ最善で、締めくくりは正確でした。`
+: `完全読み範囲の最後の${me}の${lastExact.length}手の石損は合計約${f1(lastExactLoss)}石（完全読み）でした。`,
 );
 }
 }
@@ -830,7 +841,7 @@ jumps: [],
 });
 
 // ---- 6. 累積傾向 ------------------------------------------------------------
-{
+if (args.past.status !== "excluded") {
 const paras: string[] = [];
 if (args.past.status === "loading") {
 paras.push("過去の保存済み解析との比較を読み込んでいます…");

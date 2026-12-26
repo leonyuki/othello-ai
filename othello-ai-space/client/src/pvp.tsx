@@ -54,12 +54,15 @@ export function PvpGame({
   initialWhiteName,
   onExit,
   onOpenReview,
+  onActiveChange,
 }: {
   initialBlackName: string;
   initialWhiteName: string;
   /** Back to the setup screen (対局設定）. */
   onExit: () => void;
   onOpenReview: (game: ReviewGame) => void;
+  /** True while an unfinished game with moves on the board would be lost. */
+  onActiveChange?: (active: boolean) => void;
 }) {
   const queryClient = useQueryClient();
   // Raw names; "" means unnamed and displays as 黒/白 for that color, so a
@@ -127,6 +130,13 @@ export function PvpGame({
     if (result && !recordedRef.current) saveResult(result);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result]);
+
+  const hasUnsavedGame = !result && playedMoves.length > 0;
+  useEffect(() => {
+    onActiveChange?.(hasUnsavedGame);
+    return () => onActiveChange?.(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasUnsavedGame]);
 
   // Two-step confirmations expire after 3 seconds.
   useEffect(() => {
@@ -409,6 +419,7 @@ export function PvpGame({
                     kifu: [...kifu],
                     playerColor: BLACK,
                     gameId: recordedGameId ?? undefined,
+                    pvp: true,
                     commentaryContext: {
                       playerColor: BLACK,
                       outcome:

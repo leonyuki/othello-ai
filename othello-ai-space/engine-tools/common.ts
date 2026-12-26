@@ -189,7 +189,13 @@ export function randomOpening(plies: number, rng: () => number): number[] {
   const opening: number[] = [];
   while (opening.length < plies) {
     const moves = legalMoves(board, color);
-    if (moves.length === 0) { color = opponent(color); continue; }
+    if (moves.length === 0) {
+      color = opponent(color);
+      if (legalMoves(board, color).length > 0) continue;
+      // A random line can wipe one side out: start over instead of looping.
+      board = initialBoard(); color = BLACK; opening.length = 0;
+      continue;
+    }
     const mv = moves[Math.floor(rng() * moves.length)]!;
     board = applyMove(board, mv, color).board;
     opening.push(mv);

@@ -99,6 +99,27 @@ function replayKifuCounts(kifu: string): { black: number; white: number; termina
   return { black, white, terminal: !hasLegal(1) && !hasLegal(2) };
 }
 
+/**
+ * True for a saved analysis whose kifu exists in the history only as a
+ * human-vs-human game. Those rows are stored as player_color='black'
+ * regardless of who the user was, so they must not count toward the user's
+ * own tendencies. If the same kifu also exists as an AI / imported / quest
+ * game, the analysis still counts.
+ */
+const isPvpOnlyAnalysis = sql`(
+  exists (
+    select 1 from ${schema.games}
+    where ${schema.games.kifu} = ${schema.reviewAnalyses.kifu}
+      and ${schema.games.playerColor} = ${schema.reviewAnalyses.playerColor}
+      and ${schema.games.source} = 'pvp'
+  ) and not exists (
+    select 1 from ${schema.games}
+    where ${schema.games.kifu} = ${schema.reviewAnalyses.kifu}
+      and ${schema.games.playerColor} = ${schema.reviewAnalyses.playerColor}
+      and ${schema.games.source} != 'pvp'
+  )
+)`;
+
 export const Actions = {
   recordGame: defineAction({
     description: "Records one finished Othello game (result, stone counts, kifu) into the history.",
@@ -354,6 +375,10 @@ export const Actions = {
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       await db.batch([
+        // Must run before games are deleted: without the game row a pvp
+        // analysis is indistinguishable from the user's own and would start
+        // counting toward the weakness statistics.
+        db.delete(schema.reviewAnalyses).where(isPvpOnlyAnalysis),
         db.delete(schema.gameCommentaries),
         db.delete(schema.games),
       ]);
@@ -453,7 +478,7 @@ export const Actions = {
 
   listSavedAnalyses: defineAction({
     description:
-      "Returns recent saved post-game review analyses (kifu, player color, per-move JSON) so the improvement report can compare cumulative tendencies across games.",
+      "Returns recent saved post-game review analyses (kifu, player color, per-move JSON) so the improvement report and training diagnosis can compare the user's tendencies across games; human-vs-human games are excluded.",
     request: z.object({
       version: z.number().int().min(1).max(100),
       limit: z.number().int().positive().max(30).default(20),
@@ -473,7 +498,7 @@ export const Actions = {
       const rows = await db
         .select()
         .from(schema.reviewAnalyses)
-        .where(eq(schema.reviewAnalyses.version, args.version))
+        .where(and(eq(schema.reviewAnalyses.version, args.version), sql`not ${isPvpOnlyAnalysis}`))
         .orderBy(desc(schema.reviewAnalyses.createdAt))
         .limit(args.limit);
       return {
